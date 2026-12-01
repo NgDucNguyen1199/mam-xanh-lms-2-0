@@ -208,6 +208,7 @@ function local_agriops_push_cloud_records(?stdClass $batch, ?stdClass $log = nul
     }
 
     if ($batch && $log) {
+        $logdedup = 'agriops_logs:' . (string)$batch->batch_code . ':' . (int)($log->id ?? 0) . ':' . (int)($log->log_time ?: 0);
         local_mamxanh_sync_to_cloud('agriops_logs', [
             'batch_code'    => (string)$batch->batch_code,
             'activity_type' => (string)$log->activity_type,
@@ -216,7 +217,7 @@ function local_agriops_push_cloud_records(?stdClass $batch, ?stdClass $log = nul
             'ec_val'        => (string)$log->ec_val,
             'phi_days'      => (int)$log->phi_days,
             'logged_at'     => gmdate('c', (int)($log->log_time ?: time())),
-        ]);
+        ], '', $logdedup);
     }
 }
 
@@ -358,7 +359,7 @@ function local_agriops_render_phi_widget_html(int $userid, bool $en = false): st
         $cards .= '<article class="mx-phi-item-card" style="background:' . $cardbg . ';border:1px solid #E6ECE9;border-left:4px solid ' . $bordercol . ';border-radius:10px;padding:14px 16px;">'
             . '<div class="d-flex flex-wrap justify-content-between align-items-center mb-2" style="gap:6px;">'
             . '<code style="background:#FFFFFF;border:1px solid #CFD9D4;color:#1C2522;padding:2px 8px;border-radius:4px;font-weight:700;">' . s($it->batch_code) . '</code>'
-            . '<span class="badge" style="background:' . $badgebg . ';color:' . $badgecol . ';border:1px solid ' . $bordercol . ';font-weight:700;padding:4px 10px;border-radius:999px;font-size:0.78rem;">' . s($statustext) . '</span>'
+            . '<span class="badge" style="background:' . $badgebg . ';color:' . $badgecol . ';border:1px solid ' . $bordercol . ';font-weight:700;padding:4px 10px;border-radius:999px;font-size:0.78rem;white-space:normal;text-align:left;line-height:1.35;max-width:100%;">' . s($statustext) . '</span>'
             . '</div>'
             . '<div style="font-weight:700;color:#1C2522;font-size:0.95rem;margin-bottom:4px;">' . s($it->product_name) . '</div>'
             . '<div class="small" style="color:#4A5552;line-height:1.55;">'
@@ -379,7 +380,7 @@ function local_agriops_render_phi_widget_html(int $userid, bool $en = false): st
         . s($btnlabel)
         . '</a>'
         . '</div>'
-        . '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;">'
+        . '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:12px;">'
         . $cards
         . '</div>'
         . '</section>';

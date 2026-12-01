@@ -130,6 +130,59 @@ function local_mamxanhcert_issue_certificate(int $userid, int $courseid, float $
 }
 
 /**
+ * Compute the 5-component weighted course score (0..100) matching transcript.php (10/20/20/25/25).
+ */
+function local_mamxanhcert_compute_transcript_score(
+    int $userid,
+    int $courseid,
+    float $attpct,
+    float $quizpct,
+    float $rubricpct
+): float {
+    global $DB;
+
+    // Component 2: Discussions (20%)
+    $assigns = $DB->get_records('assign', ['course' => $courseid], 'id ASC');
+    $discscores = [];
+    foreach ($assigns as $asg) {
+        $low = \core_text::strtolower($asg->name);
+        if (strpos($low, 'thảo luận') !== false || strpos($low, 'discussion') !== false) {
+            $ag = $DB->get_record('assign_grades', ['assignment' => $asg->id, 'userid' => $userid]);
+            $maxg = (float)$asg->grade > 0 ? (float)$asg->grade : 100.0;
+            if ($ag && $ag->grade !== null && (float)$ag->grade >= 0) {
+                $discscores[] = min(100.0, round(((float)$ag->grade / $maxg) * 100.0, 1));
+            }
+        }
+    }
+    $discpct = !empty($discscores) ? round(array_sum($discscores) / count($discscores), 1) : 0.0;
+
+    // Component 3: Interactive H5P & SCORM 1.2 (20%)
+    $interactscores = [];
+    foreach (['h5pactivity', 'scorm'] as $modname) {
+        $recs = $DB->get_records($modname, ['course' => $courseid], 'id ASC', 'id');
+        foreach ($recs as $rec) {
+            $gi = $DB->get_record('grade_items', ['courseid' => $courseid, 'itemmodule' => $modname, 'iteminstance' => $rec->id]);
+            if ($gi && (float)$gi->grademax > 0) {
+                $gg = $DB->get_record('grade_grades', ['itemid' => $gi->id, 'userid' => $userid]);
+                if ($gg && $gg->finalgrade !== null) {
+                    $interactscores[] = min(100.0, round(((float)$gg->finalgrade / (float)$gi->grademax) * 100.0, 1));
+                }
+            }
+        }
+    }
+    $interactpct = !empty($interactscores) ? round(array_sum($interactscores) / count($interactscores), 1) : 0.0;
+
+    $w1 = round(round($attpct / 10.0, 2) * 0.10, 2);
+    $w2 = round(round($discpct / 10.0, 2) * 0.20, 2);
+    $w3 = round(round($interactpct / 10.0, 2) * 0.20, 2);
+    $w4 = round(round($quizpct / 10.0, 2) * 0.25, 2);
+    $w5 = round(round($rubricpct / 10.0, 2) * 0.25, 2);
+
+    $final10 = round($w1 + $w2 + $w3 + $w4 + $w5, 2);
+    return round($final10 * 10.0, 2);
+}
+
+/**
  * Single Source of Truth: Evaluate 3 mandatory academic gates for certificate eligibility:
  * 1) Real Attendance on actually taken sessions >= 80%
  * 2) Final Quiz attempt >= 70%
@@ -231,7 +284,7 @@ function local_mamxanhcert_evaluate_eligibility(int $userid, int $courseid): std
     $eligible = ($attok && $quizok && $rubricok);
     $finalscore = 0.0;
     if ($eligible) {
-        $finalscore = round(($attpct * 0.20) + ($bestq * 0.40) + ($rubricscore * 0.40), 2);
+        $finalscore = local_mamxanhcert_compute_transcript_score($userid, $courseid, (float)$attpct, (float)$bestq, (float)$rubricscore);
     }
 
     return (object)[

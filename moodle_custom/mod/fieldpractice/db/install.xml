@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<XMLDB PATH="mod/fieldpractice/db" VERSION="20261107" COMMENT="Field practice garden attendance via rotating QR + GPS and 4-criteria Rubric grading">
+<XMLDB PATH="mod/fieldpractice/db" VERSION="20261128" COMMENT="Field practice garden attendance via rotating QR + GPS, live photo hash chain, and 4-criteria Rubric grading">
   <TABLES>
     <TABLE NAME="fieldpractice" COMMENT="Field practice activity instances">
       <FIELDS>
@@ -23,7 +23,7 @@
         <INDEX NAME="idx_course" UNIQUE="false" FIELDS="course"/>
       </INDEXES>
     </TABLE>
-    <TABLE NAME="fieldpractice_sub" COMMENT="Farmer QR+GPS attendance and 4-criteria Rubric grades">
+    <TABLE NAME="fieldpractice_sub" COMMENT="Farmer QR+GPS attendance, live photo evidence hash chain, and 4-criteria Rubric grades">
       <FIELDS>
         <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
         <FIELD NAME="fieldpracticeid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
@@ -31,6 +31,10 @@
         <FIELD NAME="checkin_code" TYPE="char" LENGTH="32" NOTNULL="true" DEFAULT="" SEQUENCE="false"/>
         <FIELD NAME="gps_lat" TYPE="char" LENGTH="32" NOTNULL="true" DEFAULT="" SEQUENCE="false"/>
         <FIELD NAME="gps_lng" TYPE="char" LENGTH="32" NOTNULL="true" DEFAULT="" SEQUENCE="false"/>
+        <FIELD NAME="gps_accuracy" TYPE="number" LENGTH="10" DECIMALS="2" NOTNULL="false" SEQUENCE="false"/>
+        <FIELD NAME="photo_hash" TYPE="char" LENGTH="64" NOTNULL="true" DEFAULT="NONE" SEQUENCE="false"/>
+        <FIELD NAME="prev_hash" TYPE="char" LENGTH="64" NOTNULL="true" DEFAULT="GENESIS" SEQUENCE="false"/>
+        <FIELD NAME="chain_hash" TYPE="char" LENGTH="64" NOTNULL="true" DEFAULT="" SEQUENCE="false"/>
         <FIELD NAME="checkin_note" TYPE="text" NOTNULL="false" SEQUENCE="false"/>
         <FIELD NAME="checkin_time" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="crit_prep" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>

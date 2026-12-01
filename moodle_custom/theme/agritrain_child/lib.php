@@ -675,7 +675,7 @@ function theme_agritrain_child_build_frontpage_portal_html(): string {
  * Build a clean, instant server-rendered academic course catalog for /my/courses.php.
  */
 function theme_agritrain_child_build_my_courses_html(): string {
-    global $CFG, $USER;
+    global $CFG, $USER, $DB, $OUTPUT;
     if (!isloggedin() || isguestuser()) {
         return '';
     }
@@ -683,16 +683,20 @@ function theme_agritrain_child_build_my_courses_html(): string {
     $reqlang = optional_param('lang', '', PARAM_ALPHA);
     $en = ($reqlang === 'en') ? true : (($reqlang === 'vi') ? false : (strpos(current_language(), 'en') === 0));
 
-    $courses = enrol_get_my_courses(['id', 'fullname', 'shortname', 'summary', 'visible', 'enablecompletion']);
+    $courses = enrol_get_my_courses(['id', 'fullname', 'shortname', 'summary', 'visible', 'enablecompletion', 'category'], 'fullname ASC');
     if (empty($courses)) {
         return '';
     }
 
+    $catmap = $DB->get_records_menu('course_categories', null, '', 'id, name');
     $cards = '';
+    $totalcourses = 0;
+    $donecourses = 0;
     foreach ($courses as $c) {
         if ((int)$c->id === SITEID || $c->shortname === 'MASTER-AGRITECH-TPL') {
             continue;
         }
+        $totalcourses++;
         $modinfo = get_fast_modinfo($c, $USER->id);
         $completion = new completion_info($c);
         $cmods = 0;
@@ -701,8 +705,8 @@ function theme_agritrain_child_build_my_courses_html(): string {
             if (!$cm->uservisible || $cm->modname === 'label') {
                 continue;
             }
-            $cmods++;
             if ($completion->is_enabled($cm)) {
+                $cmods++;
                 $cdata = $completion->get_data($cm, false, $USER->id);
                 if (!empty($cdata->completionstate) && (int)$cdata->completionstate !== COMPLETION_INCOMPLETE) {
                     $cdone++;
@@ -710,27 +714,59 @@ function theme_agritrain_child_build_my_courses_html(): string {
             }
         }
         $pct = $cmods > 0 ? (int)round(($cdone / $cmods) * 100) : 0;
+        $isdone = ($cmods > 0 && $cdone >= $cmods);
+        if ($isdone) {
+            $donecourses++;
+        }
+
+        // Exact same cover image / geometric pattern as Dashboard (/my/index.php)
+        $imgurl = '';
+        if (class_exists('\core_course\external\course_summary_exporter')) {
+            $imgurl = \core_course\external\course_summary_exporter::get_course_image($c) ?: '';
+        }
+        if (empty($imgurl)) {
+            $imgurl = $OUTPUT->get_generated_image_for_id($c->id);
+        }
+
+        $catname = '';
+        if (!empty($c->category) && isset($catmap[$c->category])) {
+            $catname = format_string($catmap[$c->category]);
+        }
+
         $courseurl = (new moodle_url('/course/view.php', ['id' => $c->id]))->out(false);
         $trurl = (new moodle_url('/local/mamxanhapp/transcript.php', ['courseid' => $c->id]))->out(false);
         $fburl = (new moodle_url('/local/mamxanhapp/feedback_sheet.php', ['courseid' => $c->id]))->out(false);
 
-        $summary = trim(strip_tags(format_text($c->summary ?? '', FORMAT_HTML)));
-        if (core_text::strlen($summary) > 130) {
-            $summary = core_text::substr($summary, 0, 127) . '...';
-        }
+        $statusbadge = $isdone
+            ? '<span class="mx-mc-pill-status is-done">' . $cdone . '/' . $cmods . ' • 100%</span>'
+            : '<span class="mx-mc-pill-status">' . $cdone . '/' . $cmods . ' • ' . $pct . '%</span>';
+        $barcls = $isdone ? 'mx-bar-fill is-done' : 'mx-bar-fill';
+        $pctlabel = $en ? ($pct . '% complete') : ($pct . '% hoàn thành');
+        $statuskey = $isdone ? 'done' : 'progress';
 
-        $cards .= '<article class="mx-pub-course-card" style="background:#FFFFFF;border:1px solid #E6ECE9;border-radius:10px;padding:20px;display:flex;flex-direction:column;justify-content:space-between;">'
-            . '<div>'
-            . '<div class="d-flex justify-content-between align-items-center mb-2">'
-            . '<span class="badge" style="background:#EAF2EE;color:#234E3E;border:1px solid #E6ECE9;font-weight:700;">' . s($c->shortname) . '</span>'
-            . '<span class="small text-muted fw-bold">' . $cdone . '/' . $cmods . ' ' . s($en ? 'completed' : 'hoàn thành') . ' (' . $pct . '%)</span>'
+        $cards .= '<article class="mx-pub-course-card mx-mc-card"'
+            . ' data-status="' . $statuskey . '"'
+            . ' data-progress="' . $pct . '"'
+            . ' data-name="' . s(core_text::strtolower($c->fullname)) . '"'
+            . ' data-code="' . s(core_text::strtolower($c->shortname)) . '"'
+            . ' data-cat="' . s(core_text::strtolower($catname)) . '">'
+            . '<a href="' . $courseurl . '" class="mx-mc-banner" aria-label="' . s($c->fullname) . '">'
+            . '<img src="' . s($imgurl) . '" alt="' . s($c->fullname) . '" loading="lazy" />'
+            . '<div class="mx-mc-banner-badges">'
+            . '<span class="mx-mc-pill-code">' . s($c->shortname) . '</span>'
+            . $statusbadge
             . '</div>'
-            . '<h3 class="h5 fw-bold mb-2"><a href="' . $courseurl . '" style="color:#0F172A;text-decoration:none;">' . s($c->fullname) . '</a></h3>'
-            . '<p class="small text-muted mb-3">' . s($summary) . '</p>'
+            . '</a>'
+            . '<div class="mx-mc-body">'
+            . '<h3 class="mx-mc-title"><a href="' . $courseurl . '">' . s($c->fullname) . '</a></h3>'
+            . ($catname !== '' ? '<div class="mx-mc-category">' . s($catname) . '</div>' : '')
+            . '<div class="mx-mc-progress-wrap">'
+            . '<div class="mx-bar"><div class="' . $barcls . '" style="width:' . $pct . '%;"></div></div>'
+            . '<div class="mx-mc-progress-text">' . s($pctlabel) . '</div>'
             . '</div>'
-            . '<div>'
-            . '<div class="mx-bar mb-3"><div class="mx-bar-fill" style="width:' . $pct . '%;"></div></div>'
-            . '<div class="d-flex flex-wrap" style="gap:8px;">'
+            . '</div>'
+            . '<div class="mx-mc-card-foot">'
+            . '<div class="mx-mc-actions">'
             . '<a href="' . $courseurl . '" class="btn btn-sm btn-primary">' . s($en ? 'Enter Course' : 'Vào lớp học') . '</a>'
             . '<a href="' . $trurl . '" class="btn btn-sm btn-secondary">' . s($en ? 'Transcript' : 'Bảng điểm') . '</a>'
             . '<a href="' . $fburl . '" class="btn btn-sm btn-secondary">' . s($en ? 'Rubric' : 'Phiếu Rubric') . '</a>'
@@ -739,9 +775,70 @@ function theme_agritrain_child_build_my_courses_html(): string {
             . '</article>';
     }
 
+    $inprog = max(0, $totalcourses - $donecourses);
+    $toolbar = '<div class="mx-mc-toolbar">'
+        . '<div class="mx-mc-summary-bar" role="group" aria-label="' . s($en ? 'Filter by completion status' : 'Lọc theo trạng thái hoàn thành') . '">'
+        . '<button type="button" class="mx-mc-kpi is-active" data-filter="all" aria-pressed="true"><strong>' . $totalcourses . '</strong><span>' . s($en ? 'Enrolled courses' : 'Khóa học đang ghi danh') . '</span></button>'
+        . '<button type="button" class="mx-mc-kpi is-done" data-filter="done" aria-pressed="false"><strong>' . $donecourses . '</strong><span>' . s($en ? 'Completed 100%' : 'Đã hoàn thành 100%') . '</span></button>'
+        . '<button type="button" class="mx-mc-kpi is-prog" data-filter="progress" aria-pressed="false"><strong>' . $inprog . '</strong><span>' . s($en ? 'In progress' : 'Đang tiến hành') . '</span></button>'
+        . '</div>'
+        . '<div class="mx-mc-controls">'
+        . '<input type="search" id="mx-mc-search" class="form-control form-control-sm mx-mc-search" placeholder="' . s($en ? 'Search courses...' : 'Tìm kiếm khóa học...') . '" aria-label="' . s($en ? 'Search courses' : 'Tìm kiếm khóa học') . '" />'
+        . '<select id="mx-mc-sort" class="form-select form-select-sm custom-select custom-select-sm mx-mc-sort" aria-label="' . s($en ? 'Sort courses' : 'Sắp xếp khóa học') . '">'
+        . '<option value="name">' . s($en ? 'Sort by course name' : 'Sắp xếp theo tên') . '</option>'
+        . '<option value="progress">' . s($en ? 'Sort by progress' : 'Sắp xếp theo tiến độ') . '</option>'
+        . '</select>'
+        . '</div>'
+        . '</div>';
+
+    $emptymsg = '<div id="mx-mc-empty" class="mx-mc-empty" hidden>'
+        . s($en ? 'No matching courses found.' : 'Không tìm thấy khóa học phù hợp với bộ lọc hiện tại.')
+        . '</div>';
+
+    $script = '<script>(function(){'
+        . 'var root=document.querySelector(".mx-mycourses-catalog");if(!root)return;'
+        . 'var grid=root.querySelector(".mx-mc-grid");'
+        . 'var pills=root.querySelectorAll(".mx-mc-kpi[data-filter]");'
+        . 'var search=root.querySelector("#mx-mc-search");'
+        . 'var sortSel=root.querySelector("#mx-mc-sort");'
+        . 'var emptyEl=root.querySelector("#mx-mc-empty");'
+        . 'var activeFilter="all";'
+        . 'function norm(s){return (s||"").normalize("NFD").replace(/[\\u0300-\\u036f]/g,"").replace(/đ/g,"d").toLowerCase().trim();}'
+        . 'function apply(){'
+        . 'var q=norm(search?search.value:"");'
+        . 'var items=Array.prototype.slice.call(grid.querySelectorAll(".mx-mc-card"));'
+        . 'var sortBy=sortSel?sortSel.value:"name";'
+        . 'items.sort(function(a,b){'
+        . 'if(sortBy==="progress"){var d=(parseInt(b.dataset.progress||"0",10)-parseInt(a.dataset.progress||"0",10));if(d!==0)return d;}'
+        . 'return (a.dataset.name||"").localeCompare(b.dataset.name||"","vi");'
+        . '});'
+        . 'var shown=0;'
+        . 'items.forEach(function(el){'
+        . 'grid.appendChild(el);'
+        . 'var okFilter=(activeFilter==="all"||el.dataset.status===activeFilter);'
+        . 'var hay=norm((el.dataset.name||"")+" "+(el.dataset.code||"")+" "+(el.dataset.cat||""));'
+        . 'var okSearch=(!q||hay.indexOf(q)!==-1);'
+        . 'var vis=okFilter&&okSearch;'
+        . 'el.style.display=vis?"":"none";'
+        . 'if(vis)shown++;'
+        . '});'
+        . 'if(emptyEl)emptyEl.hidden=(shown>0);'
+        . '}'
+        . 'pills.forEach(function(btn){btn.addEventListener("click",function(){'
+        . 'activeFilter=btn.dataset.filter||"all";'
+        . 'pills.forEach(function(p){var on=(p===btn);p.classList.toggle("is-active",on);p.setAttribute("aria-pressed",on?"true":"false");});'
+        . 'apply();'
+        . '});});'
+        . 'if(search)search.addEventListener("input",apply);'
+        . 'if(sortSel)sortSel.addEventListener("change",apply);'
+        . '})();</script>';
+
     return '<section class="mx-mycourses-catalog mt-2 mb-4">'
-        . '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:18px;">'
+        . $toolbar
+        . '<div class="mx-mc-grid">'
         . $cards
         . '</div>'
-        . '</section>';
+        . $emptymsg
+        . '</section>'
+        . $script;
 }

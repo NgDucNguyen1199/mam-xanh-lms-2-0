@@ -352,9 +352,25 @@ echo $OUTPUT->header();
     border-radius: 12px;
     padding: 36px 40px;
     max-width: 1040px;
+    width: 100%;
+    overflow-x: hidden;
     margin: 0 auto 32px;
     color: #0F172A;
     box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+}
+.mx-transcript-sheet .table-responsive {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+#id_courseid,
+#id_userid {
+    padding-right: 2.25rem !important;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    white-space: nowrap;
 }
 .mx-transcript-gov-header {
     display: flex;

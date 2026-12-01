@@ -263,74 +263,312 @@ function local_mamxanhapp_extend_navigation(\global_navigation $nav): void {
 }
 
 /**
- * Non-blocking Cloud sync bridge from Moodle 4.5 LTS to Supabase PostgREST.
- * Fails silently with debug logging if env vars are missing, network is down, or timeout (> 2s) occurs.
+ * Return absolute path to the persistent Cloud Retry Queue file in Moodledata.
  */
-function local_mamxanh_sync_to_cloud(string $table, array $payload, string $onconflict = ''): bool {
+function local_mamxanh_sync_queue_path(): string {
+    global $CFG;
+    return rtrim((string)$CFG->dataroot, '/\\') . '/mamxanh_sync_queue.json';
+}
+
+/**
+ * Normalize all string fields in a payload array to UTF-8 NFC (Normalizer::FORM_C).
+ */
+function local_mamxanh_normalize_payload_nfc(array $payload): array {
+    $clean = [];
+    foreach ($payload as $k => $v) {
+        if (is_string($v) && class_exists('\Normalizer')) {
+            $norm = \Normalizer::normalize($v, \Normalizer::FORM_C);
+            $clean[$k] = ($norm !== false) ? $norm : $v;
+        } else {
+            $clean[$k] = $v;
+        }
+    }
+    return $clean;
+}
+
+/**
+ * Compute deterministic deduplication key for a Supabase sync queue item.
+ */
+function local_mamxanh_build_dedup_key(string $table, array $cleanpayload, string $onconflict = '', string $customkey = ''): string {
+    if ($customkey !== '') {
+        return $customkey;
+    }
+    if ($onconflict !== '' && isset($cleanpayload[$onconflict]) && (string)$cleanpayload[$onconflict] !== '') {
+        return $table . ':' . (string)$cleanpayload[$onconflict];
+    }
+    $raw = json_encode($cleanpayload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    return $table . ':' . sha1((string)$raw);
+}
+
+/**
+ * Atomically append or update a failed/offline cloud sync record in $CFG->dataroot/mamxanh_sync_queue.json.
+ */
+function local_mamxanh_enqueue_cloud_sync(
+    string $table,
+    array $cleanpayload,
+    string $onconflict = '',
+    string $reason = '',
+    string $dedupkey = ''
+): bool {
+    $qpath = local_mamxanh_sync_queue_path();
+    $key = local_mamxanh_build_dedup_key($table, $cleanpayload, $onconflict, $dedupkey);
+
+    $fp = @fopen($qpath, 'c+');
+    if ($fp === false) {
+        @error_log('local_mamxanh_enqueue_cloud_sync: cannot open queue file ' . $qpath);
+        return false;
+    }
+
+    if (!@flock($fp, LOCK_EX)) {
+        fclose($fp);
+        return false;
+    }
+
+    $raw = stream_get_contents($fp);
+    $queue = [];
+    if (is_string($raw) && trim($raw) !== '') {
+        $decoded = json_decode($raw, true);
+        if (is_array($decoded)) {
+            $queue = $decoded;
+        }
+    }
+
+    $nowiso = gmdate('c');
+    $prev = isset($queue[$key]) && is_array($queue[$key]) ? $queue[$key] : null;
+    $queue[$key] = [
+        'key'         => $key,
+        'table'       => $table,
+        'on_conflict' => $onconflict,
+        'payload'     => $cleanpayload,
+        'queued_at'   => $prev['queued_at'] ?? $nowiso,
+        'updated_at'  => $nowiso,
+        'attempts'    => (int)($prev['attempts'] ?? 0) + 1,
+        'last_error'  => $reason,
+    ];
+
+    if (count($queue) > 2000) {
+        $queue = array_slice($queue, -2000, null, true);
+    }
+
+    $encoded = json_encode($queue, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
+    ftruncate($fp, 0);
+    rewind($fp);
+    if ($encoded !== false) {
+        fwrite($fp, $encoded);
+    }
+    fflush($fp);
+    flock($fp, LOCK_UN);
+    fclose($fp);
+    @chmod($qpath, 0666);
+
+    return true;
+}
+
+/**
+ * Remove synced keys atomically from $CFG->dataroot/mamxanh_sync_queue.json (and optionally update failed attempt metadata).
+ */
+function local_mamxanh_update_sync_queue_after_run(array $succeededkeys, array $failedupdates = []): void {
+    $qpath = local_mamxanh_sync_queue_path();
+    if (!file_exists($qpath)) {
+        return;
+    }
+    $fp = @fopen($qpath, 'c+');
+    if ($fp === false) {
+        return;
+    }
+    if (!@flock($fp, LOCK_EX)) {
+        fclose($fp);
+        return;
+    }
+
+    $raw = stream_get_contents($fp);
+    $queue = [];
+    if (is_string($raw) && trim($raw) !== '') {
+        $decoded = json_decode($raw, true);
+        if (is_array($decoded)) {
+            $queue = $decoded;
+        }
+    }
+
+    foreach ($succeededkeys as $skey) {
+        unset($queue[$skey]);
+    }
+    foreach ($failedupdates as $fkey => $fmeta) {
+        if (isset($queue[$fkey]) && is_array($queue[$fkey])) {
+            $queue[$fkey]['attempts'] = (int)($queue[$fkey]['attempts'] ?? 1) + 1;
+            $queue[$fkey]['last_retry_at'] = gmdate('c');
+            $queue[$fkey]['last_error'] = (string)$fmeta;
+        }
+    }
+
+    $encoded = json_encode($queue, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
+    ftruncate($fp, 0);
+    rewind($fp);
+    if ($encoded !== false) {
+        fwrite($fp, $encoded);
+    }
+    fflush($fp);
+    flock($fp, LOCK_UN);
+    fclose($fp);
+    @chmod($qpath, 0666);
+}
+
+/**
+ * Execute a single PostgREST UPSERT request against Supabase with Prefer: resolution=merge-duplicates.
+ */
+function local_mamxanh_post_supabase_rest(
+    string $sburl,
+    string $sbkey,
+    string $table,
+    array $cleanpayload,
+    string $onconflict = '',
+    int $timeoutsec = 2
+): array {
+    $endpoint = rtrim($sburl, '/') . '/rest/v1/' . rawurlencode($table);
+    if ($onconflict !== '') {
+        $endpoint .= '?on_conflict=' . rawurlencode($onconflict);
+    }
+
+    $body = json_encode($cleanpayload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    if ($body === false || !function_exists('curl_init')) {
+        return ['ok' => false, 'errno' => -1, 'httpcode' => 0];
+    }
+
+    $ch = curl_init($endpoint);
+    if ($ch === false) {
+        return ['ok' => false, 'errno' => -2, 'httpcode' => 0];
+    }
+
+    curl_setopt_array($ch, [
+        CURLOPT_POST           => true,
+        CURLOPT_POSTFIELDS     => $body,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => min(2, max(1, $timeoutsec)),
+        CURLOPT_TIMEOUT        => max(2, $timeoutsec),
+        CURLOPT_HTTPHEADER     => [
+            'apikey: ' . $sbkey,
+            'Authorization: Bearer ' . $sbkey,
+            'Content-Type: application/json; charset=utf-8',
+            'Prefer: resolution=merge-duplicates,return=minimal',
+        ],
+    ]);
+    @curl_exec($ch);
+    $errno = curl_errno($ch);
+    $httpcode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    $ok = ($errno === 0 && $httpcode >= 200 && $httpcode < 300);
+    return ['ok' => $ok, 'errno' => $errno, 'httpcode' => $httpcode];
+}
+
+/**
+ * Hybrid Cloud Sync Bridge (Real-time 2s non-blocking push + Persistent Retry Queue fallback).
+ * If network is unreachable, credentials are not yet configured, or HTTP != 2xx,
+ * persists the normalized record into $CFG->dataroot/mamxanh_sync_queue.json for moodle_cron retry.
+ */
+function local_mamxanh_sync_to_cloud(string $table, array $payload, string $onconflict = '', string $dedupkey = ''): bool {
     global $CFG;
 
     try {
         $allowedtables = ['mamxanh_certificates', 'agriops_batches', 'agriops_logs'];
-        if (!in_array($table, $allowedtables, true) || !function_exists('curl_init')) {
+        if (!in_array($table, $allowedtables, true)) {
             return false;
         }
+
+        $cleanpayload = local_mamxanh_normalize_payload_nfc($payload);
+        $key = local_mamxanh_build_dedup_key($table, $cleanpayload, $onconflict, $dedupkey);
 
         $sburl = trim((string)(getenv('MAMXANH_SUPABASE_URL') ?: ($CFG->mamxanh_supabase_url ?? '')));
         $sbkey = trim((string)(getenv('MAMXANH_SUPABASE_KEY') ?: ($CFG->mamxanh_supabase_key ?? '')));
         if ($sburl === '' || $sbkey === '') {
+            local_mamxanh_enqueue_cloud_sync($table, $cleanpayload, $onconflict, 'missing_supabase_env', $key);
             return false;
         }
 
-        // Normalize UTF-8 strings cleanly to NFC before JSON encoding.
-        $cleanpayload = [];
-        foreach ($payload as $k => $v) {
-            if (is_string($v) && class_exists('\Normalizer')) {
-                $norm = \Normalizer::normalize($v, \Normalizer::FORM_C);
-                $cleanpayload[$k] = ($norm !== false) ? $norm : $v;
-            } else {
-                $cleanpayload[$k] = $v;
-            }
-        }
-
-        $endpoint = rtrim($sburl, '/') . '/rest/v1/' . rawurlencode($table);
-        if ($onconflict !== '') {
-            $endpoint .= '?on_conflict=' . rawurlencode($onconflict);
-        }
-
-        $body = json_encode($cleanpayload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        if ($body === false) {
+        $res = local_mamxanh_post_supabase_rest($sburl, $sbkey, $table, $cleanpayload, $onconflict, 2);
+        if (!$res['ok']) {
+            $reason = "errno={$res['errno']},http={$res['httpcode']}";
+            @error_log("local_mamxanh_sync_to_cloud({$table}) queued for retry ({$reason})");
+            local_mamxanh_enqueue_cloud_sync($table, $cleanpayload, $onconflict, $reason, $key);
             return false;
         }
 
-        $ch = curl_init($endpoint);
-        if ($ch === false) {
-            return false;
-        }
-        curl_setopt_array($ch, [
-            CURLOPT_POST           => true,
-            CURLOPT_POSTFIELDS     => $body,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_CONNECTTIMEOUT => 1,
-            CURLOPT_TIMEOUT        => 2,
-            CURLOPT_HTTPHEADER     => [
-                'apikey: ' . $sbkey,
-                'Authorization: Bearer ' . $sbkey,
-                'Content-Type: application/json; charset=utf-8',
-                'Prefer: resolution=merge-duplicates,return=minimal',
-            ],
-        ]);
-        @curl_exec($ch);
-        $errno = curl_errno($ch);
-        $httpcode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
-
-        if ($errno !== 0 || $httpcode < 200 || $httpcode >= 300) {
-            @error_log("local_mamxanh_sync_to_cloud({$table}) skipped/non-2xx (errno={$errno}, http={$httpcode})");
-            return false;
-        }
+        // Clean up any prior queued copy of this record upon real-time success.
+        local_mamxanh_update_sync_queue_after_run([$key]);
         return true;
     } catch (\Throwable $e) {
         @error_log('local_mamxanh_sync_to_cloud exception: ' . $e->getMessage());
         return false;
     }
+}
+
+/**
+ * Drain pending records from $CFG->dataroot/mamxanh_sync_queue.json and push to Supabase via UPSERT
+ * (Prefer: resolution=merge-duplicates). Invoked every 5 minutes by moodle_cron Scheduled Task.
+ */
+function local_mamxanh_process_sync_queue(int $batchlimit = 100): array {
+    global $CFG;
+
+    $qpath = local_mamxanh_sync_queue_path();
+    if (!file_exists($qpath)) {
+        return ['queued' => 0, 'synced' => 0, 'remaining' => 0, 'skipped_no_creds' => false];
+    }
+
+    $raw = @file_get_contents($qpath);
+    if (!is_string($raw) || trim($raw) === '') {
+        return ['queued' => 0, 'synced' => 0, 'remaining' => 0, 'skipped_no_creds' => false];
+    }
+
+    $queue = json_decode($raw, true);
+    if (!is_array($queue) || empty($queue)) {
+        return ['queued' => 0, 'synced' => 0, 'remaining' => 0, 'skipped_no_creds' => false];
+    }
+
+    $totalqueued = count($queue);
+    $sburl = trim((string)(getenv('MAMXANH_SUPABASE_URL') ?: ($CFG->mamxanh_supabase_url ?? '')));
+    $sbkey = trim((string)(getenv('MAMXANH_SUPABASE_KEY') ?: ($CFG->mamxanh_supabase_key ?? '')));
+    if ($sburl === '' || $sbkey === '') {
+        return ['queued' => $totalqueued, 'synced' => 0, 'remaining' => $totalqueued, 'skipped_no_creds' => true];
+    }
+
+    $allowedtables = ['mamxanh_certificates', 'agriops_batches', 'agriops_logs'];
+    $succeeded = [];
+    $failed = [];
+    $processed = 0;
+
+    foreach ($queue as $key => $item) {
+        if ($processed >= $batchlimit) {
+            break;
+        }
+        $processed++;
+
+        $table = (string)($item['table'] ?? '');
+        $payload = is_array($item['payload'] ?? null) ? $item['payload'] : [];
+        $onconflict = (string)($item['on_conflict'] ?? '');
+
+        if (!in_array($table, $allowedtables, true) || empty($payload)) {
+            $succeeded[] = (string)$key;
+            continue;
+        }
+
+        $cleanpayload = local_mamxanh_normalize_payload_nfc($payload);
+        $res = local_mamxanh_post_supabase_rest($sburl, $sbkey, $table, $cleanpayload, $onconflict, 5);
+        if ($res['ok']) {
+            $succeeded[] = (string)$key;
+        } else {
+            $failed[(string)$key] = "errno={$res['errno']},http={$res['httpcode']}";
+        }
+    }
+
+    if (!empty($succeeded) || !empty($failed)) {
+        local_mamxanh_update_sync_queue_after_run($succeeded, $failed);
+    }
+
+    $remaining = max(0, $totalqueued - count($succeeded));
+    return [
+        'queued'           => $totalqueued,
+        'synced'           => count($succeeded),
+        'remaining'        => $remaining,
+        'skipped_no_creds' => false,
+    ];
 }

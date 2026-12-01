@@ -61,6 +61,7 @@ $subsbyuser = [];
 foreach ($subs as $s) {
     $subsbyuser[(int)$s->userid] = $s;
 }
+$chainstatus = fieldpractice_verify_hash_chain();
 
 $PAGE->set_url('/mod/fieldpractice/grade.php', ['id' => $cm->id]);
 $PAGE->set_context($context);
@@ -181,8 +182,24 @@ echo $OUTPUT->header();
                                 <input type="hidden" name="learnerid" value="<?php echo (int)$uid; ?>">
                             </form>
                             <strong><?php echo s(fullname($lu)); ?></strong> (<code><?php echo s($lu->username); ?></code>)<br>
-                            <?php if ($sub && !empty($sub->checkin_time)): ?>
-                                <small class="text-success fw-bold">GPS: <?php echo s($sub->gps_lat . ',' . $sub->gps_lng); ?></small>
+                            <?php if ($sub && !empty($sub->checkin_time)):
+                                $subdist = (is_numeric($sub->gps_lat) && is_numeric($sub->gps_lng))
+                                    ? fieldpractice_haversine_meters((float)$fp->target_lat, (float)$fp->target_lng, (float)$sub->gps_lat, (float)$sub->gps_lng)
+                                    : null;
+                                $rowchainok = !empty($sub->chain_hash) && ($chainstatus->valid || ($chainstatus->broken_id > 0 && (int)$sub->id < (int)$chainstatus->broken_id));
+                            ?>
+                                <small class="text-success fw-bold">GPS: <?php echo s($sub->gps_lat . ',' . $sub->gps_lng); ?><?php echo $subdist !== null ? (' • ' . s(local_mamxanhapp_t('Cách tâm ', 'Dist ')) . number_format($subdist, 1) . 'm') : ''; ?><?php echo $sub->gps_accuracy !== null ? (' (±' . number_format((float)$sub->gps_accuracy, 0) . 'm)') : ''; ?></small>
+                                <?php if (!empty($sub->chain_hash)): ?>
+                                <div class="small mt-1" style="color:#52615B;">
+                                    <span class="badge" style="background:<?php echo $rowchainok ? '#EAF2EE' : '#FDECEC'; ?>;color:<?php echo $rowchainok ? '#234E3E' : '#B91C1C'; ?>;border:1px solid <?php echo $rowchainok ? '#CFD9D4' : '#FCA5A5'; ?>;font-weight:700;"><?php echo $rowchainok ? 'Hash Chain Valid' : 'Hash Chain Invalid'; ?></span>
+                                    <code title="<?php echo s($sub->chain_hash); ?>"><?php echo s(substr($sub->chain_hash, 0, 12)); ?>...</code>
+                                <?php
+                                $subphotourl = fieldpractice_get_photo_url($context, (int)$sub->id);
+                                if ($subphotourl): ?>
+                                    • <a href="<?php echo $subphotourl; ?>" target="_blank" rel="noopener" style="color:#234E3E;font-weight:700;"><?php echo s(local_mamxanhapp_t('Ảnh vườn', 'Photo')); ?></a>
+                                <?php endif; ?>
+                                </div>
+                                <?php endif; ?>
                             <?php else: ?>
                                 <small class="text-muted"><?php echo s(local_mamxanhapp_t('Chấm trực tiếp hiện trường', 'On-site field grading')); ?></small>
                             <?php endif; ?>

@@ -210,6 +210,154 @@ function fieldpractice_haversine_meters(float $lat1, float $lng1, float $lat2, f
 }
 
 /**
+ * Compute deterministic SHA-256 Hash Chain link for an immutable field check-in record.
+ * Formula: sha256(prev_hash | userid | code | gps_lat | gps_lng | photo_hash | time)
+ */
+function fieldpractice_compute_chain_hash(
+    string $prevhash,
+    int $userid,
+    string $code,
+    string $gpslat,
+    string $gpslng,
+    string $photohash,
+    int $time
+): string {
+    $prev = trim($prevhash) !== '' ? trim($prevhash) : 'GENESIS';
+    $ph   = trim($photohash) !== '' ? trim($photohash) : 'NONE';
+    $canonical = $prev
+        . '|' . $userid
+        . '|' . strtoupper(trim($code))
+        . '|' . trim($gpslat)
+        . '|' . trim($gpslng)
+        . '|' . $ph
+        . '|' . $time;
+    return hash('sha256', $canonical);
+}
+
+/**
+ * Fetch the chain_hash of the most recent submission in mdl_fieldpractice_sub (or 'GENESIS').
+ */
+function fieldpractice_get_latest_chain_hash(): string {
+    global $DB;
+
+    if (!$DB->get_manager()->table_exists('fieldpractice_sub')) {
+        return 'GENESIS';
+    }
+    $latest = $DB->get_records('fieldpractice_sub', null, 'id DESC', 'id,chain_hash', 0, 1);
+    if (!empty($latest)) {
+        $head = reset($latest);
+        if (!empty($head->chain_hash)) {
+            return (string)$head->chain_hash;
+        }
+    }
+    return 'GENESIS';
+}
+
+/**
+ * Verify cryptographic integrity of the entire local SHA-256 Hash Chain in mdl_fieldpractice_sub.
+ */
+function fieldpractice_verify_hash_chain(): stdClass {
+    global $DB;
+
+    $result = (object)[
+        'valid'        => true,
+        'total_blocks' => 0,
+        'head_hash'    => 'GENESIS',
+        'broken_id'    => 0,
+    ];
+    $dbman = $DB->get_manager();
+    if (!$dbman->table_exists('fieldpractice_sub')) {
+        return $result;
+    }
+    $table = new xmldb_table('fieldpractice_sub');
+    if (!$dbman->field_exists($table, new xmldb_field('chain_hash'))) {
+        return $result;
+    }
+
+    $subs = $DB->get_records('fieldpractice_sub', null, 'id ASC');
+    $expectedprev = 'GENESIS';
+    foreach ($subs as $sub) {
+        $result->total_blocks++;
+        $storedprev = !empty($sub->prev_hash) ? (string)$sub->prev_hash : 'GENESIS';
+        $photohash  = !empty($sub->photo_hash) ? (string)$sub->photo_hash : 'NONE';
+        $recomputed = fieldpractice_compute_chain_hash(
+            $expectedprev,
+            (int)$sub->userid,
+            (string)$sub->checkin_code,
+            (string)$sub->gps_lat,
+            (string)$sub->gps_lng,
+            $photohash,
+            (int)$sub->checkin_time
+        );
+        if (!hash_equals($expectedprev, $storedprev) || !hash_equals($recomputed, (string)($sub->chain_hash ?? ''))) {
+            $result->valid = false;
+            $result->broken_id = (int)$sub->id;
+            break;
+        }
+        $expectedprev = $recomputed;
+        $result->head_hash = $recomputed;
+    }
+    return $result;
+}
+
+/**
+ * Return Moodle pluginfile URL for an uploaded field evidence photo if present.
+ */
+function fieldpractice_get_photo_url(\context_module $context, int $subid): ?string {
+    if ($subid <= 0) {
+        return null;
+    }
+    $fs = get_file_storage();
+    $files = $fs->get_area_files($context->id, 'mod_fieldpractice', 'checkinphoto', $subid, 'id DESC', false);
+    if (empty($files)) {
+        return null;
+    }
+    $file = reset($files);
+    return \moodle_url::make_pluginfile_url(
+        $context->id,
+        'mod_fieldpractice',
+        'checkinphoto',
+        $subid,
+        $file->get_filepath(),
+        $file->get_filename(),
+        false
+    )->out(false);
+}
+
+/**
+ * Serve uploaded field evidence photos securely via Moodle File API.
+ */
+function fieldpractice_pluginfile($course, $cm, $context, $filearea, $args, $forcedownload, array $options = []) {
+    global $DB, $USER;
+
+    if ($context->contextlevel != CONTEXT_MODULE || $filearea !== 'checkinphoto') {
+        return false;
+    }
+    require_course_login($course, true, $cm);
+
+    $itemid = (int)array_shift($args);
+    $sub = $DB->get_record('fieldpractice_sub', ['id' => $itemid]);
+    if (!$sub) {
+        return false;
+    }
+
+    $cangrade = is_siteadmin() || has_capability('mod/fieldpractice:grade', $context);
+    if (!$cangrade && (int)$sub->userid !== (int)$USER->id) {
+        return false;
+    }
+
+    $filename = array_pop($args);
+    $filepath = empty($args) ? '/' : ('/' . implode('/', $args) . '/');
+    $fs = get_file_storage();
+    $file = $fs->get_file($context->id, 'mod_fieldpractice', 'checkinphoto', $itemid, $filepath, $filename);
+    if (!$file || $file->is_directory()) {
+        return false;
+    }
+
+    send_stored_file($file, 86400, 0, $forcedownload, $options);
+}
+
+/**
  * Save 4-Criteria Rubric Grade and push directly into Moodle Gradebook + Activity Completion.
  */
 function fieldpractice_save_rubric_grade(
@@ -231,6 +379,13 @@ function fieldpractice_save_rubric_grade(
     $total = (float)($c1 + $c2 + $c3 + $c4);
     $now = time();
 
+    if (class_exists('\Normalizer')) {
+        $normfb = \Normalizer::normalize($feedback, \Normalizer::FORM_C);
+        if ($normfb !== false) {
+            $feedback = $normfb;
+        }
+    }
+
     $sub = $DB->get_record('fieldpractice_sub', ['fieldpracticeid' => $fp->id, 'userid' => $userid]);
     if ($sub) {
         $sub->crit_prep    = $c1;
@@ -243,12 +398,21 @@ function fieldpractice_save_rubric_grade(
         $sub->graded_time  = $now;
         $DB->update_record('fieldpractice_sub', $sub);
     } else {
+        $code = fieldpractice_rotating_token($fp, 0);
+        $fmtlat = number_format((float)$fp->target_lat, 6, '.', '');
+        $fmtlng = number_format((float)$fp->target_lng, 6, '.', '');
+        $prevhash = fieldpractice_get_latest_chain_hash();
+        $chainhash = fieldpractice_compute_chain_hash($prevhash, $userid, $code, $fmtlat, $fmtlng, 'NONE', $now);
         $sub = (object)[
             'fieldpracticeid' => $fp->id,
             'userid'          => $userid,
-            'checkin_code'    => fieldpractice_rotating_token($fp, 0),
-            'gps_lat'         => $fp->target_lat,
-            'gps_lng'         => $fp->target_lng,
+            'checkin_code'    => $code,
+            'gps_lat'         => $fmtlat,
+            'gps_lng'         => $fmtlng,
+            'gps_accuracy'    => null,
+            'photo_hash'      => 'NONE',
+            'prev_hash'       => $prevhash,
+            'chain_hash'      => $chainhash,
             'checkin_note'    => 'Điểm danh trực tiếp tại vườn cùng Cán bộ kỹ thuật.',
             'checkin_time'    => $now,
             'crit_prep'       => $c1,

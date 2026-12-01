@@ -181,9 +181,11 @@ $iscbktadmin = ($roletype === 'cbkt' || $roletype === 'admin' || is_siteadmin())
 $issiteadmin = is_siteadmin();
 $targetcourseid = (!empty($COURSE->id) && (int)$COURSE->id !== SITEID) ? (int)$COURSE->id : 2;
 
+$ismycourses = ($curpath === '/my/courses.php' || $PAGE->pagelayout === 'mycourses');
+$ismyindexpage = ($PAGE->pagetype === 'my-index' && !$ismycourses);
 $navhomeactive = $issiteindex;
-$navmyactive = ($PAGE->pagetype === 'my-index' || $curpath === '/my/' || $curpath === '/my/index.php');
-$navmycoursesactive = !$issiteindex && ($curpath === '/my/courses.php' || strpos($curpath, '/course/') !== false || !empty($PAGE->cm->id));
+$navmyactive = $ismyindexpage || ($curpath === '/my/' || $curpath === '/my/index.php');
+$navmycoursesactive = !$issiteindex && ($ismycourses || strpos($curpath, '/course/') !== false || !empty($PAGE->cm->id));
 $navmamxanhactive = (strpos($curpath, '/local/mamxanhapp/index.php') !== false);
 $navmanageactive = (strpos($curpath, '/local/mamxanhapp/manage.php') !== false);
 $navcloneractive = (strpos($curpath, '/local/mamxanhapp/clone_course.php') !== false);
@@ -227,8 +229,8 @@ $templatecontext = [
     'headercontent'             => $headercontent,
     'addblockbutton'            => $addblockbutton,
 
-    // Customizable Dashboard Controls
-    'ismyindex'                 => ($PAGE->pagetype === 'my-index'),
+    // Customizable Dashboard Controls (only on /my/index.php, never on /my/courses.php)
+    'ismyindex'                 => $ismyindexpage,
     'is_editing'                => $PAGE->user_is_editing(),
     'resetpageurl'              => (new moodle_url('/my/index.php', ['edit' => 1, 'reset' => 1, 'sesskey' => sesskey()]))->out(false),
     'stopediturl'               => (new moodle_url('/my/index.php', ['edit' => 0]))->out(false),

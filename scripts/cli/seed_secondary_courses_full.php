@@ -556,8 +556,12 @@ function mx_ensure_attendance_pair(int $courseid, int $evalsecnum, array $learne
             }
 
             if ($presentstatus) {
+                $cleanremark = class_exists('Normalizer')
+                    ? Normalizer::normalize('Tham gia đầy đủ và hoàn thành thực hành tại lớp.', Normalizer::FORM_C)
+                    : 'Tham gia đầy đủ và hoàn thành thực hành tại lớp.';
                 foreach ($learnerids as $uid) {
-                    if (!$DB->record_exists('attendance_log', ['sessionid' => $sessid, 'studentid' => $uid])) {
+                    $existinglog = $DB->get_record('attendance_log', ['sessionid' => $sessid, 'studentid' => $uid]);
+                    if (!$existinglog) {
                         $log = new stdClass();
                         $log->sessionid = $sessid;
                         $log->studentid = $uid;
@@ -565,8 +569,10 @@ function mx_ensure_attendance_pair(int $courseid, int $evalsecnum, array $learne
                         $log->statusset = $statusset;
                         $log->timetaken = $sdata[0] + 1800;
                         $log->takenby = 2;
-                        $log->remarks = 'Tham gia đầy đủ và hoàn thành thực hành tại lớp.';
+                        $log->remarks = $cleanremark;
                         $DB->insert_record('attendance_log', $log);
+                    } else if (preg_match('/\?{2,}|\x{FFFD}/u', (string)$existinglog->remarks)) {
+                        $DB->set_field('attendance_log', 'remarks', $cleanremark, ['id' => $existinglog->id]);
                     }
                 }
             }

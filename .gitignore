@@ -1,20 +1,26 @@
-# Node / E2E Artifacts
+# Dependencies & Environment Secrets
+node_modules/
 tests/e2e/node_modules/
 tests/e2e/package-lock.json
+.env
 
-# Local Thesis / Word Report Generation & Submission Packages (kept locally, excluded from GitHub)
-scripts/thesis/
-docs/
+# Reports, Slides, Media & Logs
+*.docx
+*.pptx
+*.pdf
+*.mp4
+*.mkv
+*.log
+*.swp
+*.tmp
+docs/screenshots/
 CD_DVD_SUBMISSION/
+scripts/thesis/
 
 # OS / Editor files
 .DS_Store
 Thumbs.db
-*.swp
-*.tmp
 
-# Keep sample backups tracked or ignore timestamped temp dumps if needed
+# Sample DB dumps & upstream H5P seed cache
 backups/mamxanh_lms_db_*.sql
-
-# Upstream H5P base seed cache (final generated .h5p/.zip/.pdf packages in assets/packages & assets/pdfs are tracked)
 moodle_custom/local/mamxanhapp/assets/h5p_base/

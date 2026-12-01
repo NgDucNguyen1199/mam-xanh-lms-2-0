@@ -8,3 +8,4 @@ $string['farmerdashboard'] = 'Bảng điều khiển Nông dân';
 $string['managedashboard'] = 'Quản lý & Báo cáo Cán bộ Kỹ thuật';
 $string['agritools'] = 'Trung tâm Công cụ Nông nghiệp & Thời tiết';
 $string['accessdenied403'] = '403 Truy cập bị từ chối - Giới hạn phân quyền';
+$string['task_sync_supabase_queue'] = 'Đồng bộ bù hàng đợi ngoại tuyến lên Supabase PostgreSQL Cloud (UPSERT 5 phút)';

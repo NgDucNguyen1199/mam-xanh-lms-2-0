@@ -48,6 +48,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && optional_param('do_clone', 0, PARAM
 
     $sourceid    = required_param('sourcecourseid', PARAM_INT);
     $newfullname = trim(required_param('newfullname', PARAM_TEXT));
+    if (class_exists('Normalizer')) {
+        $normfn = Normalizer::normalize($newfullname, Normalizer::FORM_C);
+        if ($normfn !== false) {
+            $newfullname = $normfn;
+        }
+    }
     $rawshort    = trim(optional_param('newshortname', '', PARAM_ALPHANUMEXT));
     $cohortid    = optional_param('cohortid', 0, PARAM_INT);
 
